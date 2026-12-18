@@ -1,0 +1,49 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "Address of your deployed Gameroom website"
+        default: "https://gameroom-2.vercel.app"
+  push:
+    paths: [".github/workflows/android-apk.yml"]
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      APP_URL: ${{ inputs.url || 'https://gameroom-2.vercel.app' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Create the Android wrapper
+        run: |
+          mkdir apk && cd apk
+          npm init -y >/dev/null
+          npm i @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          mkdir www && echo '<!doctype html><title>Gameroom</title>' > www/index.html
+          printf '{"appId":"com.integerpie.gameroom","appName":"Gameroom","webDir":"www","server":{"url":"%s","androidScheme":"https","allowNavigation":["*"]}}' "$APP_URL" > capacitor.config.json
+          npx cap add android
+          sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#&\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />#' android/app/src/main/AndroidManifest.xml
+          if curl -fsSL "$APP_URL/icon-512.png" -o icon.png; then
+            rm -rf android/app/src/main/res/mipmap-anydpi-v26
+            for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+              dir=android/app/src/main/res/mipmap-${d%%:*}; px=${d##*:}
+              for n in ic_launcher ic_launcher_round ic_launcher_foreground; do convert icon.png -resize ${px}x${px} $dir/$n.png; done
+            done
+          fi
+      - name: Build the APK
+        run: cd apk/android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gameroom-apk
+          path: apk/android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish as a release
+        run: |
+          cp apk/android/app/build/outputs/apk/debug/app-debug.apk Gameroom.apk
+          gh release delete apk-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create apk-latest Gameroom.apk --repo "$GITHUB_REPOSITORY" --title "Gameroom APK" --notes "Latest Android build of Gameroom (opens $APP_URL)."
