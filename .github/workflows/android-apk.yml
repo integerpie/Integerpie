@@ -28,7 +28,7 @@ jobs:
           npm init -y >/dev/null
           npm i @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6 @capacitor/share@6
           mkdir www && echo '<!doctype html><title>Gameroom</title>' > www/index.html
-          printf '{"appId":"com.integerpie.gameroom","appName":"Gameroom","webDir":"www","server":{"url":"%s","androidScheme":"https","allowNavigation":["*"]}}' "$APP_URL" > capacitor.config.json
+          printf '{"appId":"com.integerpie.gameroom","appName":"Gameroom","webDir":"www","server":{"url":"%s","androidScheme":"https"}}' "$APP_URL" > capacitor.config.json
           npx cap add android
           sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#&\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />#' android/app/src/main/AndroidManifest.xml
           J=android/app/src/main/java/com/integerpie/gameroom
