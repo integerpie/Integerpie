@@ -66,7 +66,7 @@ jobs:
                 v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
                 v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
                 String folder = call.getString("folder", "document");
-                if (!folder.equals("image") && !folder.equals("video") && !folder.equals("audio")) { folder = "document"; }
+                if (!folder.equals("image") && !folder.equals("video") && !folder.equals("audio") && !folder.equals("voice notes")) { folder = "document"; }
                 String rel = Environment.DIRECTORY_DOWNLOADS + "/repo/gameroom/" + folder;
                 Uri coll = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
                 v.put(MediaStore.MediaColumns.RELATIVE_PATH, rel);
