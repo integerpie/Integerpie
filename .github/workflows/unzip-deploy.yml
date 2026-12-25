@@ -1,0 +1,69 @@
+name: Unzip and deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["*.zip"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip newest full app upload (version-proof add-on preservation)
+        run: |
+          ZIP=$(ls *.zip | sort -V | tail -1)
+          unzip -q "$ZIP" -d /tmp/x
+          APP=$(dirname "$(find /tmp/x -name index.html -not -path '*/node_modules/*' | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)")
+          test -f "$APP/index.html"
+          test -f "$APP/public/sw.js"
+          rm -rf "$APP/.git" "$APP/.github"
+
+          # Back up everything belonging to the auto-addon system before git rm
+          rm -rf /tmp/keep_addons && mkdir -p /tmp/keep_addons
+          if [ -d "public/addons" ]; then cp -a public/addons /tmp/keep_addons/addons; fi
+          if [ -f "public/addon-loader.js" ]; then cp -a public/addon-loader.js /tmp/keep_addons/addon-loader.js; fi
+          if [ -d "scripts" ]; then cp -a scripts /tmp/keep_addons/scripts; fi
+          if [ -d "addons-inbox" ]; then cp -a addons-inbox /tmp/keep_addons/addons-inbox; fi
+
+          git rm -rq . ':!.github'
+          cp -a "$APP"/. .
+          rm -f ./*.zip
+
+          # Restore add-ons & loader (keep newer loader only if the new zip explicitly ships one)
+          if [ -d "/tmp/keep_addons/addons" ]; then
+            mkdir -p public
+            rm -rf public/addons
+            cp -a /tmp/keep_addons/addons public/addons
+          fi
+          if [ -f "/tmp/keep_addons/addon-loader.js" ] && [ ! -f "public/addon-loader.js" ]; then
+            mkdir -p public
+            cp -a /tmp/keep_addons/addon-loader.js public/addon-loader.js
+          fi
+          if [ -d "/tmp/keep_addons/scripts" ]; then
+            mkdir -p scripts
+            cp -an /tmp/keep_addons/scripts/. scripts/
+          fi
+          if [ -d "/tmp/keep_addons/addons-inbox" ]; then
+            mkdir -p addons-inbox
+            cp -an /tmp/keep_addons/addons-inbox/. addons-inbox/
+          fi
+
+          # Auto-inject addon-loader.js into index.html + cache rule into public/sw.js (works on ANY future version!)
+          if [ -f "scripts/ensure-addon-hooks.cjs" ]; then
+            node scripts/ensure-addon-hooks.cjs
+          fi
+
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "Deploy $ZIP (add-ons preserved)"
+          git push
+
+      - name: Tell Vercel to deploy
+        run: curl -fsS -X POST "${{ secrets.VERCEL_HOOK }}"
