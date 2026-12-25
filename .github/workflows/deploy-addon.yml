@@ -1,0 +1,158 @@
+name: Install add-on and deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "addons-inbox/*.zip"
+      - "addons-inbox/*.js"
+      - "public/addons/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  addon:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uploaded add-ons & rebuild manifest.json
+        run: |
+          mkdir -p public/addons
+          shopt -s nullglob
+
+          # 1) Single-file .js add-ons from addons-inbox/
+          for f in addons-inbox/*.js; do
+            BASE=$(basename "$f" .js)
+            SLUG=$(echo "$BASE" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g')
+            DEST="public/addons/$SLUG"
+            rm -rf "$DEST"
+            mkdir -p "$DEST"
+            mv "$f" "$DEST/index.js"
+            node -e "
+              const fs = require('fs');
+              fs.writeFileSync('$DEST/addon.json', JSON.stringify({
+                id: '$SLUG',
+                name: '$BASE',
+                version: '1.0.0',
+                entry: 'index.js',
+                description: 'Uploaded single-file add-on',
+                liteOk: true
+              }, null, 2));
+            "
+          done
+
+          # 2) Multi-file .zip add-on packs from addons-inbox/
+          for z in addons-inbox/*.zip; do
+            BASE=$(basename "$z" .zip)
+            SLUG=$(echo "$BASE" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g')
+            TMP="/tmp/addon_$SLUG"
+            rm -rf "$TMP"
+            mkdir -p "$TMP"
+            unzip -q "$z" -d "$TMP"
+
+            SRC="$TMP"
+            META=$(find "$TMP" -maxdepth 3 -name "addon.json" | head -1)
+            if [ -n "$META" ]; then
+              SRC=$(dirname "$META")
+            else
+              JSF=$(find "$TMP" -maxdepth 3 -name "index.js" | head -1)
+              if [ -z "$JSF" ]; then JSF=$(find "$TMP" -maxdepth 3 -name "*.js" | head -1); fi
+              if [ -z "$JSF" ]; then echo "ERROR: $z contains no addon.json or .js file"; exit 1; fi
+              SRC=$(dirname "$JSF")
+            fi
+
+            rm -rf "$SRC/.git" "$SRC/.github" "$SRC/node_modules"
+            DEST="public/addons/$SLUG"
+            rm -rf "$DEST"
+            mkdir -p "$DEST"
+            cp -a "$SRC"/. "$DEST"/
+
+            if [ ! -f "$DEST/addon.json" ]; then
+              FIRST_JS=$(find "$DEST" -maxdepth 1 -name "index.js" -o -maxdepth 1 -name "*.js" | sort | head -1)
+              ENTRY_NAME=$(basename "$FIRST_JS")
+              CSS_NAME=""
+              FIRST_CSS=$(find "$DEST" -maxdepth 1 -name "*.css" | sort | head -1)
+              if [ -n "$FIRST_CSS" ]; then CSS_NAME=$(basename "$FIRST_CSS"); fi
+              node -e "
+                const fs = require('fs');
+                const meta = { id: '$SLUG', name: '$BASE', version: '1.0.0', entry: '$ENTRY_NAME', description: 'Uploaded zip add-on', liteOk: true };
+                if ('$CSS_NAME') meta.css = '$CSS_NAME';
+                fs.writeFileSync('$DEST/addon.json', JSON.stringify(meta, null, 2));
+              "
+            fi
+            rm -f "$z"
+          done
+
+          # 3) Rebuild public/addons/manifest.json with content hash + byte size
+          node - << 'NODE'
+          const fs = require("fs");
+          const path = require("path");
+          const crypto = require("crypto");
+          const root = "public/addons";
+          const addons = [];
+
+          for (const dirent of fs.readdirSync(root, { withFileTypes: true })) {
+            if (!dirent.isDirectory()) continue;
+            const dir = path.join(root, dirent.name);
+            let meta = {};
+            try { meta = JSON.parse(fs.readFileSync(path.join(dir, "addon.json"), "utf8")); } catch {}
+            const entry = meta.entry || "index.js";
+            const entryPath = path.join(dir, entry);
+            if (!fs.existsSync(entryPath)) continue;
+
+            const buf = fs.readFileSync(entryPath);
+            let totalBytes = buf.length;
+            const hash = crypto.createHash("sha256").update(buf);
+
+            let css = meta.css || "";
+            if (css && fs.existsSync(path.join(dir, css))) {
+              const cbuf = fs.readFileSync(path.join(dir, css));
+              totalBytes += cbuf.length;
+              hash.update(cbuf);
+            } else {
+              css = "";
+            }
+
+            addons.push({
+              id: String(meta.id || dirent.name).slice(0, 48),
+              name: String(meta.name || dirent.name).slice(0, 64),
+              version: String(meta.version || "1.0.0").slice(0, 24),
+              description: String(meta.description || "").slice(0, 160),
+              type: String(meta.type || "feature").slice(0, 24),
+              entry: `addons/${dirent.name}/${entry}`,
+              ...(css ? { css: `addons/${dirent.name}/${css}` } : {}),
+              bytes: totalBytes,
+              hash: hash.digest("hex").slice(0, 10),
+              liteOk: meta.liteOk !== false,
+              sajjadOnly: !!meta.sajjadOnly
+            });
+          }
+
+          addons.sort((a, b) => a.id.localeCompare(b.id));
+          fs.writeFileSync(path.join(root, "manifest.json"), JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), addons }, null, 2) + "\n");
+          console.log("manifest.json ready with", addons.length, "add-on(s)");
+          NODE
+
+          # 4) Syntax-check every add-on JS file & ensure hooks exist in index.html/sw.js
+          for js in public/addons/*/*.js; do
+            node --check "$js"
+          done
+          if [ -f "scripts/ensure-addon-hooks.cjs" ]; then
+            node scripts/ensure-addon-hooks.cjs
+          fi
+
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Update add-ons ($(date -u +'%Y-%m-%d %H:%M'))"
+            git push
+          fi
+
+      - name: Tell Vercel to deploy
+        run: curl -fsS -X POST "${{ secrets.VERCEL_HOOK }}"
